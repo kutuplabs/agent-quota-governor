@@ -1,0 +1,16 @@
+{
+  "providers": {
+    "claude": {
+      "command": ["claude", "-p", "--model", "{model}"],
+      "model": "opus",
+      "fallbackModel": "sonnet",
+      "weeklyLimit": 80,
+      "sessionLimit": 90
+    },
+    "codex": {
+      "command": ["codex", "exec", "-m", "{model}", "-"],
+      "model": null,
+      "weeklyLimit": 60
+    }
+  }
+}

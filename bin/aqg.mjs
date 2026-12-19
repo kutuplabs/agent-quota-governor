@@ -1,0 +1,116 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DEFAULTS, burnPoints, decide, fillCommand, nextResume, pick } from '../lib/decide.mjs';
+import { READERS } from '../lib/read.mjs';
+
+const HOME = process.env.AQG_HOME || path.join(os.homedir(), '.agent-quota-governor');
+const STATE = path.join(HOME, 'state.json');
+const BUILTIN = { providers: { claude: { command: ['claude', '-p', '--model', '{model}'] }, codex: { command: ['codex', 'exec', '-m', '{model}', '-'] } } };
+const DEFERRED = 75; // EX_TEMPFAIL: "try again later"
+
+const argv = process.argv.slice(2);
+const dash = argv.indexOf('--');
+const own = dash < 0 ? argv : argv.slice(0, dash);
+const rest = dash < 0 ? [] : argv.slice(dash + 1);
+const flag = (name) => own.includes(`--${name}`);
+const opt = (name) => { const i = own.indexOf(`--${name}`); return i < 0 ? null : own[i + 1]; };
+const readJson = (f, fallback) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return fallback; } };
+
+function loadConfig() {
+  const file = opt('config') || ['governor.json', path.join(HOME, 'config.json')].find(existsSync);
+  if (!file) return BUILTIN;
+  const cfg = JSON.parse(readFileSync(file, 'utf8'));
+  for (const [id, p] of Object.entries(cfg.providers || {})) cfg.providers[id] = { ...BUILTIN.providers[id], ...p };
+  return cfg;
+}
+function saveState(state) {
+  mkdirSync(HOME, { recursive: true });
+  writeFileSync(`${STATE}.tmp`, JSON.stringify(state, null, 2));
+  renameSync(`${STATE}.tmp`, STATE);
+}
+
+/** Refresh readings older than `maxAgeMin`. A failed read keeps the previous reading (it ages out on its own). */
+async function refresh(config, state, ids, maxAgeMin) {
+  state.readings ||= {};
+  await Promise.all(ids.map(async (id) => {
+    const old = state.readings[id];
+    if (old && Date.now() - Date.parse(old.at) < maxAgeMin * 6e4) return;
+    const r = READERS[config.providers[id].reader || id] && await READERS[config.providers[id].reader || id]();
+    if (r) state.readings[id] = { ...r, at: new Date().toISOString() };
+  }));
+}
+const decideAll = (config, state, now = Date.now()) => Object.fromEntries(Object.entries(config.providers).map(
+  ([id, p]) => [id, decide({ ...config.defaults, ...p }, state.readings?.[id], now, state.holds?.[id])],
+));
+const when = (t) => (Number.isFinite(t) ? new Date(t).toLocaleString() : 'unknown');
+const pctOf = (v) => (Number.isFinite(v) ? `${v}%` : '?');
+
+async function main() {
+  const cmd = own[0];
+  if (!['status', 'pick', 'run'].includes(cmd)) {
+    console.log('usage: aqg status | pick | run [--provider id] -- <prompt>\n  options: --config <file>  --json  --fresh');
+    return cmd ? 2 : 0;
+  }
+  const config = loadConfig();
+  const state = readJson(STATE, {});
+  const ids = Object.keys(config.providers);
+  await refresh(config, state, ids, flag('fresh') ? 0 : 10);
+  saveState(state);
+  const decisions = decideAll(config, state);
+  const chosen = opt('provider') || pick(decisions);
+
+  if (cmd === 'status') {
+    if (flag('json')) { console.log(JSON.stringify({ decisions, readings: state.readings, pick: pick(decisions) }, null, 2)); return 0; }
+    for (const id of ids) {
+      const r = state.readings?.[id], d = decisions[id];
+      const act = d.action === 'defer' ? `DEFER until ${when(d.resumeAt)}` : `RUN${d.model ? ` (${d.model})` : ''}`;
+      console.log(`${id.padEnd(10)} session ${pctOf(r?.sessionPercent).padEnd(5)} week ${pctOf(r?.weeklyPercent).padEnd(5)} ${act}  - ${d.reason}`);
+    }
+    console.log(`pick: ${pick(decisions) || 'none'}`);
+    return 0;
+  }
+
+  const d = decisions[chosen];
+  if (!d || d.action !== 'run') {
+    const msg = { deferred: true, resumeAt: nextResume(decisions), decisions };
+    console.error(flag('json') ? JSON.stringify(msg) : `deferred: no provider has quota to spare. Next opening: ${when(msg.resumeAt)}`);
+    return DEFERRED;
+  }
+  if (cmd === 'pick') {
+    console.log(flag('json') ? JSON.stringify({ provider: chosen, ...d }) : `${chosen}${d.model ? ` ${d.model}` : ''}`);
+    return 0;
+  }
+
+  // run: the prompt goes to the CLI on stdin, so it never passes through a shell.
+  const prompt = rest.length ? rest.join(' ') : readFileSync(0, 'utf8');
+  const p = config.providers[chosen];
+  const command = fillCommand(p.command, d.model);
+  console.error(`[aqg] ${chosen}${d.model ? ` (${d.model})` : ''}: ${d.reason}`);
+  const before = state.readings?.[chosen];
+  const code = await new Promise((resolve) => {
+    const child = spawn(command.join(' '), { shell: true, windowsHide: true, stdio: ['pipe', 'inherit', 'inherit'] });
+    child.on('error', () => resolve(127));
+    child.on('exit', (c) => resolve(c ?? 1));
+    child.stdin.on('error', () => {});
+    child.stdin.end(prompt);
+  });
+  const entry = { at: new Date().toISOString(), provider: chosen, model: d.model, exit: code, burn: null };
+  if ((config.defaults?.measureBurn ?? true) && p.measureBurn !== false) {
+    await refresh(config, state, [chosen], 0);
+    entry.burn = burnPoints(before, state.readings?.[chosen]);
+    const limit = p.burnAlertPoints ?? config.defaults?.burnAlertPoints ?? DEFAULTS.burnAlertPoints;
+    if (entry.burn !== null && entry.burn >= limit) {
+      const hours = p.cooldownHours ?? config.defaults?.cooldownHours ?? DEFAULTS.cooldownHours;
+      state.holds = { ...state.holds, [chosen]: Date.now() + hours * 36e5 };
+      console.error(`[aqg] abnormal burn: this run used ${entry.burn} weekly points. ${chosen} rests for ${hours} h.`);
+    }
+  }
+  state.runs = [entry, ...(state.runs || [])].slice(0, 200);
+  saveState(state);
+  return code;
+}
+
+process.exitCode = await main();
