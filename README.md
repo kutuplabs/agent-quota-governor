@@ -24,7 +24,7 @@ pick: codex
 ## Install
 
 ```
-npm install -g github:kutuplabs/agent-quota-governor
+npm install -g agent-quota-governor
 ```
 
 or clone it and run `node bin/aqg.mjs`.
