@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="250" viewBox="0 0 760 250" font-family="ui-monospace,Consolas,Menlo,monospace" font-size="14">
+  <rect width="760" height="250" rx="10" fill="#0d1117"/>
+  <circle cx="22" cy="20" r="6" fill="#ff5f56"/><circle cx="42" cy="20" r="6" fill="#ffbd2e"/><circle cx="62" cy="20" r="6" fill="#27c93f"/>
+  <g fill="#c9d1d9" xml:space="preserve">
+    <text x="20" y="60"><tspan fill="#8b949e">&gt;</tspan> aqg status</text>
+    <text x="20" y="84">claude     session 34%   week 28%   <tspan fill="#f0883e">DEFER until Dec 21, 09:24</tspan></text>
+    <text x="20" y="104" fill="#8b949e">           week at 28%, even pace is 12%</text>
+    <text x="20" y="128">codex      session 1%    week 0%    <tspan fill="#3fb950">RUN</tspan>  <tspan fill="#8b949e">- week at 0%</tspan></text>
+    <text x="20" y="152">pick: <tspan fill="#3fb950">codex</tspan></text>
+    <text x="20" y="190"><tspan fill="#8b949e">&gt;</tspan> aqg run -- "Fix the failing test in src/parser"</text>
+    <text x="20" y="214" fill="#8b949e">[aqg] codex: week at 0%</text>
+  </g>
+</svg>

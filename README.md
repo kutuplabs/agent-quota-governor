@@ -6,6 +6,8 @@ A brake for scheduled AI coding agents. Before a job starts, `aqg` reads the rea
 - **run it on a cheaper model** because the week is nearly spent,
 - **defer** it, and tell you when quota opens again.
 
+![aqg status: one provider deferred for burning ahead of pace, the other picked](assets/status.svg)
+
 It is for people who run agents unattended (Task Scheduler, cron, a loop) on flat-rate subscriptions and keep finding the weekly limit gone by Wednesday. No dependencies. Node 18+. Built and used daily on Windows 11; nothing in it is Windows-only.
 
 ```
@@ -123,6 +125,10 @@ const d = decide({ weeklyLimit: 80, fallbackModel: 'sonnet' }, reading); // { ac
 ```
 npm test
 ```
+
+## More from Kutup Labs
+
+Other tools: [github.com/kutuplabs](https://github.com/kutuplabs). Turkish finance and regulation data APIs: [apify.com/kutuplabs](https://apify.com/kutuplabs).
 
 ## License
 

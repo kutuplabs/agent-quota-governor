@@ -4,10 +4,39 @@
   "description": "A brake for scheduled AI coding agents: reads the real subscription quota from the official Claude Code and Codex CLIs, then defers the run, downgrades the model, or routes the job to the provider with the most headroom",
   "type": "module",
   "license": "MIT",
-  "bin": { "aqg": "bin/aqg.mjs" },
-  "exports": { "./decide": "./lib/decide.mjs", "./parse": "./lib/parse.mjs", "./read": "./lib/read.mjs" },
-  "files": ["bin", "lib", "governor.example.json"],
-  "engines": { "node": ">=18" },
-  "scripts": { "test": "node --test" },
-  "keywords": ["claude-code", "codex", "quota", "rate-limit", "agents", "scheduler", "windows"]
+  "bin": {
+    "aqg": "bin/aqg.mjs"
+  },
+  "exports": {
+    "./decide": "./lib/decide.mjs",
+    "./parse": "./lib/parse.mjs",
+    "./read": "./lib/read.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "governor.example.json"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "claude-code",
+    "codex",
+    "quota",
+    "rate-limit",
+    "agents",
+    "scheduler",
+    "windows"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kutuplabs/agent-quota-governor.git"
+  },
+  "homepage": "https://github.com/kutuplabs/agent-quota-governor#readme",
+  "bugs": "https://github.com/kutuplabs/agent-quota-governor/issues",
+  "author": "Kutup Labs"
 }
