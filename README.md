@@ -1,10 +1,14 @@
 # agent-quota-governor
 
+<img src="https://github.com/kutuplabs.png?size=96" width="48" alt="Kutup Labs"> **By Kutup Labs** · free and open source
+
 A brake for scheduled AI coding agents. Before a job starts, `aqg` reads the real subscription quota from the official Claude Code and Codex CLIs and decides one of three things:
 
 - **run** it on the provider with the most room left,
 - **run it on a cheaper model** because the week is nearly spent,
 - **defer** it, and tell you when quota opens again.
+
+## Sample output
 
 ![aqg status: one provider deferred for burning ahead of pace, the other picked](assets/status.svg)
 
@@ -125,6 +129,12 @@ const d = decide({ weeklyLimit: 80, fallbackModel: 'sonnet' }, reading); // { ac
 ```
 npm test
 ```
+
+## Price
+
+| Edition | Price |
+|---|---|
+| This repository (MIT) | Free |
 
 ## More from Kutup Labs
 
