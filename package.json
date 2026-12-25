@@ -1,6 +1,6 @@
 {
   "name": "agent-quota-governor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A brake for scheduled AI coding agents: reads the real subscription quota from the official Claude Code and Codex CLIs, then defers the run, downgrades the model, or routes the job to the provider with the most headroom",
   "type": "module",
   "license": "MIT",
