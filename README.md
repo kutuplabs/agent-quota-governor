@@ -137,6 +137,7 @@ npm test
 | Edition | Price |
 |---|---|
 | This repository (MIT) | Free |
+| [Agent Quota Ops Pack](https://buy.polar.sh/polar_cl_iQQhDgLQRxI7i8aa26BuN8honwiNaevstzqYg0xJ6KG): ready-made schedules that never overlap, alerts before the week is gone, a weekly usage report | $19, one time |
 
 ## More from Kutup Labs
 
