@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { burnPoints, decide, fillCommand, nextResume, pick } from '../lib/decide.mjs';
 import { parseClaudeUsage, parseCodexRateLimits } from '../lib/parse.mjs';
@@ -100,4 +105,53 @@ test('parses Codex account rate limits', () => {
   const r = parseCodexRateLimits({ rateLimits: { primary: { usedPercent: 12, resetsAt: 100 }, secondary: { usedPercent: 49, resetsAt: 200 } } });
   assert.deepEqual(r, { sessionPercent: 12, weeklyPercent: 49, sessionResetsAt: 100, weeklyResetsAt: 200 });
   assert.equal(parseCodexRateLimits({}), null);
+});
+
+// The whole command, on a machine where only the given CLIs exist (stand-ins with recorded replies).
+const FUTURE = Math.floor(Date.now() / 1000) + 3 * 86_400;
+const STANDINS = {
+  claude: 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(s==="/usage"?"Current session: 1% used\\nCurrent week (all models): 5% used":"claude got "+s))',
+  codex: `require("readline").createInterface({input:process.stdin}).on("line",l=>{const m=JSON.parse(l);if(m.id===1)console.log('{"id":1,"result":{}}');if(m.id===2)console.log('{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":95,"windowDurationMins":300,"resetsAt":${FUTURE}},"secondary":{"usedPercent":10,"windowDurationMins":10080,"resetsAt":${FUTURE}}}}}')})`,
+};
+function aqg(clis, args, config) {
+  const root = mkdtempSync(path.join(tmpdir(), 'aqg test '));
+  const bin = path.join(root, 'bin');
+  mkdirSync(bin);
+  for (const name of clis) {
+    writeFileSync(path.join(bin, `${name}.cjs`), STANDINS[name]);
+    writeFileSync(path.join(bin, `${name}.cmd`), `@"${process.execPath}" "%~dp0${name}.cjs" %*\r\n`);
+    writeFileSync(path.join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${path.join(bin, name)}.cjs" "$@"\n`);
+    chmodSync(path.join(bin, name), 0o755);
+  }
+  if (config) writeFileSync(path.join(root, 'governor.json'), JSON.stringify(config));
+  const system = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32') : '/bin';
+  const env = { ...process.env, AQG_HOME: path.join(root, 'home') };
+  for (const k of Object.keys(env)) if (k.toUpperCase() === 'PATH') delete env[k];
+  env.PATH = [bin, system].join(path.delimiter);
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/aqg.mjs', import.meta.url)), ...args], { cwd: root, env, encoding: 'utf8', input: '' });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+test('only Claude Code installed: status works and Codex is skipped', () => {
+  const r = aqg(['claude'], ['status']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /codex .*SKIP .*not installed/);
+  assert.match(r.out, /pick: claude/);
+});
+
+test('only Codex installed and its session is full: the run is deferred, not sent to a missing CLI', () => {
+  const r = aqg(['codex'], ['run', '--', 'hello']);
+  assert.equal(r.code, 75, r.err);
+});
+
+test('no CLI installed: run says so and exits 127', () => {
+  const r = aqg([], ['run', '--', 'hello']);
+  assert.equal(r.code, 127);
+  assert.match(r.err, /claude and codex not found on PATH/);
+});
+
+test('a config with only defaults uses both built-in providers', () => {
+  const r = aqg(['claude', 'codex'], ['run', '--', 'say "hi" & it\'s'], { defaults: { onUnknown: 'defer' } });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /claude got say "hi" & it's/);
 });

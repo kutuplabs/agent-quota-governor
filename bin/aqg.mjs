@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULTS, burnPoints, decide, fillCommand, nextResume, pick } from '../lib/decide.mjs';
+import { isMissing } from '../lib/installed.mjs';
 import { READERS } from '../lib/read.mjs';
 
 const HOME = process.env.AQG_HOME || path.join(os.homedir(), '.agent-quota-governor');
@@ -23,7 +24,8 @@ function loadConfig() {
   const file = opt('config') || ['governor.json', path.join(HOME, 'config.json')].find(existsSync);
   if (!file) return BUILTIN;
   const cfg = JSON.parse(readFileSync(file, 'utf8'));
-  for (const [id, p] of Object.entries(cfg.providers || {})) cfg.providers[id] = { ...BUILTIN.providers[id], ...p };
+  cfg.providers ||= { ...BUILTIN.providers };
+  for (const [id, p] of Object.entries(cfg.providers)) cfg.providers[id] = { ...BUILTIN.providers[id], ...p };
   return cfg;
 }
 function saveState(state) {
@@ -57,7 +59,14 @@ async function main() {
   const config = loadConfig();
   const state = readJson(STATE, {});
   const ids = Object.keys(config.providers);
-  await refresh(config, state, ids, flag('fresh') ? 0 : 10);
+  for (const p of Object.values(config.providers)) p.missing = isMissing(p);
+  const active = ids.filter((id) => config.providers[id].enabled !== false);
+  const absent = active.filter((id) => config.providers[id].missing);
+  if (cmd !== 'status' && active.length && absent.length === active.length) {
+    console.error(`aqg: ${absent.map((id) => config.providers[id].command[0]).join(' and ')} not found on PATH. Install the CLI and sign in first.`);
+    return 127;
+  }
+  await refresh(config, state, ids.filter((id) => !config.providers[id].missing), flag('fresh') ? 0 : 10);
   saveState(state);
   const decisions = decideAll(config, state);
   const chosen = opt('provider') || pick(decisions);
@@ -66,7 +75,7 @@ async function main() {
     if (flag('json')) { console.log(JSON.stringify({ decisions, readings: state.readings, pick: pick(decisions) }, null, 2)); return 0; }
     for (const id of ids) {
       const r = state.readings?.[id], d = decisions[id];
-      const act = d.action === 'defer' ? `DEFER until ${when(d.resumeAt)}` : `RUN${d.model ? ` (${d.model})` : ''}`;
+      const act = config.providers[id].missing ? 'SKIP ' : d.action === 'defer' ? `DEFER until ${when(d.resumeAt)}` : `RUN${d.model ? ` (${d.model})` : ''}`;
       console.log(`${id.padEnd(10)} session ${pctOf(r?.sessionPercent).padEnd(5)} week ${pctOf(r?.weeklyPercent).padEnd(5)} ${act}  - ${d.reason}`);
     }
     console.log(`pick: ${pick(decisions) || 'none'}`);

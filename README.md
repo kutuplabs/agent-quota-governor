@@ -12,7 +12,7 @@ A brake for scheduled AI coding agents. Before a job starts, `aqg` reads the rea
 
 ![aqg status: one provider deferred for burning ahead of pace, the other picked](assets/status.svg)
 
-It is for people who run agents unattended (Task Scheduler, cron, a loop) on flat-rate subscriptions and keep finding the weekly limit gone by Wednesday. No dependencies. Node 18+. Built and used daily on Windows 11; nothing in it is Windows-only.
+It is for people who run agents unattended (Task Scheduler, cron, a loop) on flat-rate subscriptions and keep finding the weekly limit gone by Wednesday. No dependencies. Node 18+. Used daily on Windows 11; the tests also run on Linux and macOS.
 
 ```
 > aqg status
@@ -28,18 +28,20 @@ pick: codex
 ## Install
 
 ```
-npm install -g agent-quota-governor
+npm install -g github:kutuplabs/agent-quota-governor
 ```
 
-or clone it and run `node bin/aqg.mjs`.
+or clone it and run `node bin/aqg.mjs`. One of the two CLIs is enough: a provider that is not installed is skipped.
+
+The npm package `agent-quota-governor` is still 0.1.1. On Linux that version crashes when Codex is not installed, so install from GitHub as above.
 
 ## Commands
 
 | Command | What it does | Exit code |
 | --- | --- | --- |
 | `aqg status [--json]` | Reads the quota and prints the decision for each provider | 0 |
-| `aqg pick [--json]` | Prints the provider (and model) to use right now | 0, or 75 when every provider is deferred |
-| `aqg run [--provider id] -- <prompt>` | Picks a provider, starts its CLI with the prompt on stdin, then measures what the run burned | the CLI's exit code, or 75 when deferred |
+| `aqg pick [--json]` | Prints the provider (and model) to use right now | 0, 75 when every provider is deferred, 127 when no CLI is installed |
+| `aqg run [--provider id] -- <prompt>` | Picks a provider, starts its CLI with the prompt on stdin, then measures what the run burned | the CLI's exit code, 75 when deferred, 127 when no CLI is installed |
 
 Options: `--config <file>`, `--fresh` (ignore the 10 minute reading cache). With no `--`, `run` reads the prompt from stdin.
 
