@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -154,4 +154,18 @@ test('a config with only defaults uses both built-in providers', () => {
   const r = aqg(['claude', 'codex'], ['run', '--', 'say "hi" & it\'s'], { defaults: { onUnknown: 'defer' } });
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /claude got say "hi" & it's/);
+});
+
+test('CLI: help and version answer and never start an agent; a wrong argument is named', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'aqg cli '));
+  writeFileSync(path.join(root, 'governor.json'), JSON.stringify({ providers: { fake: { command: ['node', '-e', '"require(\'fs\').writeFileSync(\'started\', \'1\')"'] } } }));
+  const run = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/aqg.mjs', import.meta.url)), ...a], { cwd: root, env: { ...process.env, AQG_HOME: root }, encoding: 'utf8', input: 'x' });
+  for (const a of [['--help'], ['-h'], ['help'], ['run', '--help']]) { const r = run(...a); assert.equal(r.status, 0); assert.match(r.stdout, /^usage: aqg/); }
+  assert.match(run('--version').stdout, /^\d+\.\d+\.\d+\n$/);
+  for (const [a, m] of [[['stats'], /unknown command: stats/], [['run', '--provder', 'fake', '--', 'x'], /unknown option: --provder/], [['run', 'fix it'], /after --/], [['pick', '--config'], /--config needs a value/]]) {
+    const r = run(...a); assert.equal(r.status, 2); assert.match(r.stderr, m);
+  }
+  assert.equal(existsSync(path.join(root, 'started')), false);
+  run('run', '--', '--help'); // after -- everything is prompt
+  assert.equal(existsSync(path.join(root, 'started')), true);
 });

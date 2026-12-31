@@ -50,12 +50,24 @@ const decideAll = (config, state, now = Date.now()) => Object.fromEntries(Object
 const when = (t) => (Number.isFinite(t) ? new Date(t).toLocaleString() : 'unknown');
 const pctOf = (v) => (Number.isFinite(v) ? `${v}%` : '?');
 
+const USAGE = 'usage: aqg status | pick | run [--provider id] -- <prompt>\n  options: --config <file>  --json  --fresh  --help  --version';
+/** First argument that would otherwise be ignored in silence, as a message; null when all are known. */
+function badArgument(cmd) {
+  if (!['status', 'pick', 'run'].includes(cmd)) return `unknown command: ${cmd}`;
+  for (let i = 1; i < own.length; i++) {
+    if (['--config', '--provider'].includes(own[i])) { if (!own[++i]) return `${own[i - 1]} needs a value`; }
+    else if (!['--json', '--fresh'].includes(own[i])) return own[i].startsWith('-') || cmd !== 'run' ? `unknown option: ${own[i]}` : 'put the prompt after --, e.g. aqg run -- "fix the failing test"';
+  }
+  return cmd === 'run' && !rest.length && process.stdin.isTTY ? 'no prompt: pass it after -- or on stdin' : null;
+}
+
 async function main() {
   const cmd = own[0];
-  if (!['status', 'pick', 'run'].includes(cmd)) {
-    console.log('usage: aqg status | pick | run [--provider id] -- <prompt>\n  options: --config <file>  --json  --fresh');
-    return cmd ? 2 : 0;
-  }
+  // Checked before anything runs: `aqg run --help` must never start an agent.
+  if (!cmd || cmd === 'help' || flag('help') || own.includes('-h')) { console.log(USAGE); return 0; }
+  if (flag('version') || own.includes('-v')) { console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version); return 0; }
+  const wrong = badArgument(cmd);
+  if (wrong) { console.error(`aqg: ${wrong}\n${USAGE}`); return 2; }
   const config = loadConfig();
   const state = readJson(STATE, {});
   const ids = Object.keys(config.providers);
