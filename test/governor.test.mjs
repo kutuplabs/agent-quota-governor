@@ -208,3 +208,61 @@ test('overlapping runs keep each other\'s history and holds', async () => {
   assert.equal(saved().holds.other, hold);
   assert.deepEqual(readdirSync(root).filter((f) => /\.(tmp|lock)$/.test(f)), []);
 });
+
+test('a run that was killed still counts: it is in the history and its provider rests', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'aqg cut '));
+  const bin = path.join(root, 'bin');
+  const cli = fileURLToPath(new URL('../bin/aqg.mjs', import.meta.url));
+  mkdirSync(bin);
+  // The quota stands at 5% until a job has started and at 20% afterwards. The job ends when `go` exists.
+  writeFileSync(path.join(bin, 'claude.cjs'), `process.stdin.resume().on("end",()=>console.log("Current session: 1% used\\nCurrent week (all models): "+(require("fs").existsSync(${JSON.stringify(path.join(root, 'started'))})?20:5)+"% used"))`);
+  writeFileSync(path.join(bin, 'claude.cmd'), `@"${process.execPath}" "%~dp0claude.cjs" %*\r\n`);
+  writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${path.join(bin, 'claude.cjs')}"\n`);
+  chmodSync(path.join(bin, 'claude'), 0o755);
+  writeFileSync(path.join(root, 'job.cjs'), "const fs=require('fs');fs.writeFileSync('started','');setInterval(()=>{if(fs.existsSync('go'))process.exit(0)},20)");
+  writeFileSync(path.join(root, 'governor.json'), JSON.stringify({ providers: { fake: { reader: 'claude', command: ['node', 'job.cjs'] } } }));
+  const env = { ...process.env, AQG_HOME: root };
+  for (const k of Object.keys(env)) if (k.toUpperCase() === 'PATH') delete env[k];
+  env.PATH = [bin, path.dirname(process.execPath), process.env.PATH].join(path.delimiter);
+  const saved = () => JSON.parse(readFileSync(path.join(root, 'state.json'), 'utf8'));
+  const running = () => readdirSync(path.join(root, 'running'));
+  const status = () => JSON.parse(spawnSync(process.execPath, [cli, 'status', '--json'], { cwd: root, env, encoding: 'utf8' }).stdout).decisions.fake;
+
+  t.after(() => writeFileSync(path.join(root, 'go'), '')); // a failed check must not leave the job running
+  const job = spawn(process.execPath, [cli, 'run', '--', 'x'], { cwd: root, env, stdio: 'ignore' });
+  for (const until = Date.now() + 30_000; !existsSync(path.join(root, 'started')) && Date.now() < until;) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(status().action, 'run'); // still running: nothing to settle
+  assert.equal(running().length, 1);
+  const closed = new Promise((r) => job.on('exit', r));
+  job.kill('SIGKILL');
+  await closed;
+  writeFileSync(path.join(root, 'go'), '');
+  const [file] = running();
+  const mark = readFileSync(path.join(root, 'running', file));
+
+  assert.match(status().reason, /cooling down/);
+  assert.equal(saved().runs.length, 1);
+  assert.equal(saved().runs[0].exit, null);
+  assert.equal(saved().runs[0].burn, 15);
+  assert.deepEqual(running(), []);
+
+  // The same run found a day later: what was used since then is not its fault.
+  writeFileSync(path.join(root, 'state.json'), '{}');
+  writeFileSync(path.join(root, 'running', file), mark);
+  utimesSync(path.join(root, 'running', file), new Date(Date.now() - DAY), new Date(Date.now() - DAY));
+  assert.equal(status().action, 'run');
+  assert.equal(saved().runs[0].burn, null);
+  assert.deepEqual(running(), []);
+});
+
+test('--provider: an unknown or missing one is named instead of being deferred for ever', () => {
+  const typo = aqg(['claude'], ['run', '--provider', 'cluade', '--', 'x']);
+  assert.equal(typo.code, 2);
+  assert.match(typo.err, /unknown provider: cluade \(known: claude, codex\)/);
+  const missing = aqg(['claude'], ['run', '--provider', 'codex', '--', 'x']);
+  assert.equal(missing.code, 127);
+  assert.match(missing.err, /codex not found on PATH/);
+  const full = aqg(['claude', 'codex'], ['run', '--provider', 'codex', '--', 'x']);
+  assert.equal(full.code, 75);
+  assert.match(full.err, /deferred: codex: session window at 95%/);
+});

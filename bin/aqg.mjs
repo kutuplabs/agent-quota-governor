@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULTS, burnPoints, decide, fillCommand, nextResume, pick } from '../lib/decide.mjs';
@@ -9,6 +9,7 @@ import { READERS } from '../lib/read.mjs';
 
 const HOME = process.env.AQG_HOME || path.join(os.homedir(), '.agent-quota-governor');
 const STATE = path.join(HOME, 'state.json');
+const RUNNING = path.join(HOME, 'running'); // one file per run in progress
 const BUILTIN = { providers: { claude: { command: ['claude', '-p', '--model', '{model}'] }, codex: { command: ['codex', 'exec', '-m', '{model}', '-'] } } };
 const DEFERRED = 75; // EX_TEMPFAIL: "try again later"
 
@@ -84,6 +85,53 @@ async function refresh(config, ids, maxAgeMin) {
     for (const [id, r] of Object.entries(fresh)) if (!(Date.parse(state.readings[id]?.at) > Date.parse(r.at))) state.readings[id] = r;
   });
 }
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+/** Note a run in progress. The file's time is refreshed while it runs, so it tells later when a killed run ended. */
+function markRunning(run) {
+  mkdirSync(RUNNING, { recursive: true });
+  const file = path.join(RUNNING, `${process.pid}-${Date.now()}.json`);
+  writeFileSync(file, JSON.stringify({ ...run, pid: process.pid }));
+  const touch = () => { try { utimesSync(file, new Date(), new Date()); } catch { /* the next beat tries again */ } };
+  setInterval(touch, 30_000).unref();
+  return file;
+}
+/** Runs whose aqg is gone: stopped by a time limit, Ctrl+C, a closed terminal or a reboot. */
+function cutRuns() {
+  let names = [];
+  try { names = readdirSync(RUNNING); } catch { /* nothing ran yet */ }
+  return names.flatMap((name) => {
+    const file = path.join(RUNNING, name);
+    try {
+      const seen = statSync(file).mtimeMs;
+      const run = JSON.parse(readFileSync(file, 'utf8'));
+      // After a reboot the pid may belong to another program.
+      return alive(run.pid) && seen > Date.now() - os.uptime() * 1000 ? [] : [{ ...run, file, seen }];
+    } catch { return []; } // finished meanwhile, or being written right now
+  });
+}
+const ruleOf = (config, id, key) => config.providers[id]?.[key] ?? config.defaults?.[key] ?? DEFAULTS[key];
+const measures = (config, id) => Boolean(READERS[config.providers[id]?.reader || id]) && Boolean(config.providers[id]) && (config.defaults?.measureBurn ?? true) && config.providers[id].measureBurn !== false;
+/** Put runs that were cut short in the history, and rest their provider if they burned too much. */
+function settle(config, cut) {
+  return updateState((state) => {
+    for (const run of cut) {
+      const { at, provider, model, before, file, seen } = run;
+      const restsUntil = seen + ruleOf(config, provider, 'cooldownHours') * 36e5;
+      let burn = null;
+      // Past the rest period the difference is mostly other work, so it is not charged to this run.
+      if (measures(config, provider) && restsUntil > Date.now()) {
+        const after = state.readings?.[provider];
+        if (!(Date.parse(after?.at) > seen)) continue; // the quota could not be read; the next command tries again
+        burn = burnPoints(before, after);
+      }
+      try { unlinkSync(file); } catch { continue; } // another aqg was first
+      state.runs = [{ at, provider, model, exit: null, burn }, ...(state.runs || [])].slice(0, 200);
+      if (burn === null || burn < ruleOf(config, provider, 'burnAlertPoints')) continue;
+      state.holds = { ...state.holds, [provider]: Math.max(restsUntil, state.holds?.[provider] || 0) };
+      console.error(`[aqg] abnormal burn: a run that was cut short used ${burn} weekly points. ${provider} rests until ${when(restsUntil)}.`);
+    }
+  });
+}
 const decideAll = (config, state, now = Date.now()) => Object.fromEntries(Object.entries(config.providers).map(
   ([id, p]) => [id, decide({ ...config.defaults, ...p }, state.readings?.[id], now, state.holds?.[id])],
 ));
@@ -117,9 +165,22 @@ async function main() {
     console.error(`aqg: ${absent.map((id) => config.providers[id].command[0]).join(' and ')} not found on PATH. Install the CLI and sign in first.`);
     return 127;
   }
-  const state = await refresh(config, ids.filter((id) => !config.providers[id].missing), flag('fresh') ? 0 : 10);
+  const wanted = opt('provider');
+  if (wanted && !config.providers[wanted]) { console.error(`aqg: unknown provider: ${wanted} (known: ${ids.join(', ')})`); return 2; }
+  if (wanted && cmd !== 'status' && config.providers[wanted].enabled !== false && config.providers[wanted].missing) {
+    console.error(`aqg: ${config.providers[wanted].command[0]} not found on PATH. Install the CLI and sign in first.`);
+    return 127;
+  }
+  const installed = ids.filter((id) => !config.providers[id].missing);
+  const cut = cutRuns();
+  const recheck = installed.filter((id) => measures(config, id) && cut.some((run) => run.provider === id));
+  let state = await refresh(config, installed.filter((id) => !recheck.includes(id)), flag('fresh') ? 0 : 10);
+  if (cut.length) {
+    await refresh(config, recheck, 0);
+    state = settle(config, cut);
+  }
   const decisions = decideAll(config, state);
-  const chosen = opt('provider') || pick(decisions);
+  const chosen = wanted || pick(decisions);
 
   if (cmd === 'status') {
     if (flag('json')) { console.log(JSON.stringify({ decisions, readings: state.readings, pick: pick(decisions) }, null, 2)); return 0; }
@@ -134,8 +195,9 @@ async function main() {
 
   const d = decisions[chosen];
   if (!d || d.action !== 'run') {
-    const msg = { deferred: true, resumeAt: nextResume(decisions), decisions };
-    console.error(flag('json') ? JSON.stringify(msg) : `deferred: no provider has quota to spare. Next opening: ${when(msg.resumeAt)}`);
+    const msg = { deferred: true, resumeAt: wanted ? d.resumeAt : nextResume(decisions), decisions };
+    const why = wanted ? `${wanted}: ${d.reason}` : 'no provider has quota to spare';
+    console.error(flag('json') ? JSON.stringify(msg) : `deferred: ${why}. Next opening: ${when(msg.resumeAt)}`);
     return DEFERRED;
   }
   if (cmd === 'pick') {
@@ -149,6 +211,7 @@ async function main() {
   const command = fillCommand(p.command, d.model);
   console.error(`[aqg] ${chosen}${d.model ? ` (${d.model})` : ''}: ${d.reason}`);
   const before = state.readings?.[chosen];
+  const running = markRunning({ at: new Date().toISOString(), provider: chosen, model: d.model, before });
   const code = await new Promise((resolve) => {
     const child = spawn(command.join(' '), { shell: true, windowsHide: true, stdio: ['pipe', 'inherit', 'inherit'] });
     child.on('error', () => resolve(127));
@@ -158,12 +221,11 @@ async function main() {
   });
   const entry = { at: new Date().toISOString(), provider: chosen, model: d.model, exit: code, burn: null };
   let hold = null;
-  if ((config.defaults?.measureBurn ?? true) && p.measureBurn !== false) {
+  if (measures(config, chosen)) {
     const after = await refresh(config, [chosen], 0);
     entry.burn = burnPoints(before, after.readings?.[chosen]);
-    const limit = p.burnAlertPoints ?? config.defaults?.burnAlertPoints ?? DEFAULTS.burnAlertPoints;
-    if (entry.burn !== null && entry.burn >= limit) {
-      const hours = p.cooldownHours ?? config.defaults?.cooldownHours ?? DEFAULTS.cooldownHours;
+    if (entry.burn !== null && entry.burn >= ruleOf(config, chosen, 'burnAlertPoints')) {
+      const hours = ruleOf(config, chosen, 'cooldownHours');
       hold = Date.now() + hours * 36e5;
       console.error(`[aqg] abnormal burn: this run used ${entry.burn} weekly points. ${chosen} rests for ${hours} h.`);
     }
@@ -171,6 +233,7 @@ async function main() {
   updateState((latest) => {
     if (hold) latest.holds = { ...latest.holds, [chosen]: hold };
     latest.runs = [entry, ...(latest.runs || [])].slice(0, 200);
+    try { unlinkSync(running); } catch { /* already gone */ }
   });
   return code;
 }

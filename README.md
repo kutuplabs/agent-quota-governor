@@ -41,7 +41,7 @@ The npm package `agent-quota-governor` is still 0.1.1. On Linux that version cra
 | --- | --- | --- |
 | `aqg status [--json]` | Reads the quota and prints the decision for each provider | 0 |
 | `aqg pick [--json]` | Prints the provider (and model) to use right now | 0, 75 when every provider is deferred, 127 when no CLI is installed |
-| `aqg run [--provider id] -- <prompt>` | Picks a provider, starts its CLI with the prompt on stdin, then measures what the run burned | the CLI's exit code, 75 when deferred, 127 when no CLI is installed |
+| `aqg run [--provider id] -- <prompt>` | Picks a provider, starts its CLI with the prompt on stdin, then measures what the run burned | the CLI's exit code, 75 when deferred, 2 for an unknown provider, 127 when the CLI is not installed |
 
 Options: `--config <file>`, `--fresh` (ignore the 10 minute reading cache). With no `--`, `run` reads the prompt from stdin.
 
@@ -69,7 +69,7 @@ For each provider, in this order:
 
 Among the providers allowed to run, the one still on its full model wins, then the one with the most weekly headroom.
 
-After a run, the quota is read again. If that single run burned `burnAlertPoints` or more of the week, the provider rests for `cooldownHours`. One runaway job then costs you one run, not the week.
+After a run, the quota is read again. If that single run burned `burnAlertPoints` or more of the week, the provider rests for `cooldownHours`. One runaway job then costs you one run, not the week. This also holds for a run that was stopped halfway (a time limit, Ctrl+C, a reboot): the next `aqg` command measures it, and it is in the history with `"exit": null`.
 
 ## Configuration
 
@@ -114,6 +114,7 @@ Both are account-level numbers, so usage from your other machines is included. R
 
 - Providers without a quota command that works headlessly are not supported yet. A provider entry needs a reader; only `claude` and `codex` exist.
 - The CLIs report whole percentages, so the burn of a small run shows as 0.
+- Burn is the change of the account's weekly number, so anything else you ran at the same time is counted too. For a run that was stopped, that includes the time until the next `aqg` command; after `cooldownHours` it is no longer measured.
 - The parsers follow the current output of the CLIs. When a CLI changes its wording, the reading comes back unknown and `onUnknown` decides; set it to `defer` if you would rather stop than run blind.
 - There is no scheduler in here. Use the one you already have.
 
