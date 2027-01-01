@@ -44,6 +44,19 @@ test('defers when the week is burning ahead of an even pace, and says when pace 
   assert.equal(d.resumeAt, Math.round(NOW - DAY + (30 / 80) * 7 * DAY));
 });
 
+test('a reset in the next year is read, so the pace brake still works in the last week of December', () => {
+  const now = new Date(2026, 11, 29, 12).getTime();
+  const r = parseClaudeUsage([
+    'Current session: 3% used · 34m of 5h · resets Jan 1, 2027, 12am (Europe/Istanbul)',
+    'Current week (all models): 60% used · day 1 of 7 · resets Jan 4, 2027, 12pm (Europe/Istanbul)',
+  ].join('\n'), now);
+  assert.equal(r.sessionResetsAt, new Date(2027, 0, 1).getTime() / 1000);
+  assert.equal(r.weeklyResetsAt, new Date(2027, 0, 4, 12).getTime() / 1000);
+  const d = decide({}, { ...r, at: new Date(now).toISOString() }, now);
+  assert.equal(d.action, 'defer');
+  assert.match(d.reason, /even pace is 11%/);
+});
+
 test('switches to the fallback model near the limit', () => {
   const d = decide({ model: 'big', fallbackModel: 'small' }, reading(65), NOW);
   assert.deepEqual([d.action, d.model, d.downgraded], ['run', 'small', true]);
