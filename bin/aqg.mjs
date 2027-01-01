@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULTS, burnPoints, decide, fillCommand, nextResume, pick } from '../lib/decide.mjs';
@@ -18,7 +18,6 @@ const own = dash < 0 ? argv : argv.slice(0, dash);
 const rest = dash < 0 ? [] : argv.slice(dash + 1);
 const flag = (name) => own.includes(`--${name}`);
 const opt = (name) => { const i = own.indexOf(`--${name}`); return i < 0 ? null : own[i + 1]; };
-const readJson = (f, fallback) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return fallback; } };
 
 function loadConfig() {
   const file = opt('config') || ['governor.json', path.join(HOME, 'config.json')].find(existsSync);
@@ -28,21 +27,62 @@ function loadConfig() {
   for (const [id, p] of Object.entries(cfg.providers)) cfg.providers[id] = { ...BUILTIN.providers[id], ...p };
   return cfg;
 }
-function saveState(state) {
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+/** Windows refuses to touch a file for a moment while another process reads or replaces it. */
+function patiently(fn) {
+  for (let i = 0; ; i++) {
+    try { return fn(); } catch (e) { if (i >= 40 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; }
+    sleep(25);
+  }
+}
+function readState() {
+  try { return JSON.parse(patiently(() => readFileSync(STATE, 'utf8'))) || {}; } catch (e) {
+    if (e.code === 'ENOENT' || e instanceof SyntaxError) return {};
+    throw e; // unreadable is not empty: writing now would erase the history
+  }
+}
+/**
+ * Apply `change` to the state as it is on disk now, and return the result. Jobs overlap and can last for hours,
+ * so a copy read at the start must never be written back: it would erase the runs and holds of the others.
+ */
+function updateState(change) {
   mkdirSync(HOME, { recursive: true });
-  writeFileSync(`${STATE}.tmp`, JSON.stringify(state, null, 2));
-  renameSync(`${STATE}.tmp`, STATE);
+  const lock = `${STATE}.lock`;
+  let held = false;
+  for (const until = Date.now() + 5000; !held && Date.now() < until;) {
+    try { mkdirSync(lock); held = true; } catch (e) {
+      if (!['EEXIST', 'EPERM', 'EACCES'].includes(e.code)) throw e;
+      // The lock is held for milliseconds; an old one was left by a process that was killed.
+      try { if (Date.now() - statSync(lock).mtimeMs > 10_000) rmdirSync(lock); } catch { /* released meanwhile */ }
+      sleep(20);
+    }
+  }
+  try {
+    const state = readState();
+    change(state);
+    const tmp = `${STATE}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(state, null, 2));
+    patiently(() => renameSync(tmp, STATE));
+    return state;
+  } finally {
+    if (held) try { rmdirSync(lock); } catch { /* already gone */ }
+  }
 }
 
 /** Refresh readings older than `maxAgeMin`. A failed read keeps the previous reading (it ages out on its own). */
-async function refresh(config, state, ids, maxAgeMin) {
-  state.readings ||= {};
+async function refresh(config, ids, maxAgeMin) {
+  const known = readState().readings || {};
+  const fresh = {};
   await Promise.all(ids.map(async (id) => {
-    const old = state.readings[id];
+    const old = known[id];
     if (old && Date.now() - Date.parse(old.at) < maxAgeMin * 6e4) return;
     const r = READERS[config.providers[id].reader || id] && await READERS[config.providers[id].reader || id]();
-    if (r) state.readings[id] = { ...r, at: new Date().toISOString() };
+    if (r) fresh[id] = { ...r, at: new Date().toISOString() };
   }));
+  return updateState((state) => {
+    state.readings ||= {};
+    for (const [id, r] of Object.entries(fresh)) if (!(Date.parse(state.readings[id]?.at) > Date.parse(r.at))) state.readings[id] = r;
+  });
 }
 const decideAll = (config, state, now = Date.now()) => Object.fromEntries(Object.entries(config.providers).map(
   ([id, p]) => [id, decide({ ...config.defaults, ...p }, state.readings?.[id], now, state.holds?.[id])],
@@ -69,7 +109,6 @@ async function main() {
   const wrong = badArgument(cmd);
   if (wrong) { console.error(`aqg: ${wrong}\n${USAGE}`); return 2; }
   const config = loadConfig();
-  const state = readJson(STATE, {});
   const ids = Object.keys(config.providers);
   for (const p of Object.values(config.providers)) p.missing = isMissing(p);
   const active = ids.filter((id) => config.providers[id].enabled !== false);
@@ -78,8 +117,7 @@ async function main() {
     console.error(`aqg: ${absent.map((id) => config.providers[id].command[0]).join(' and ')} not found on PATH. Install the CLI and sign in first.`);
     return 127;
   }
-  await refresh(config, state, ids.filter((id) => !config.providers[id].missing), flag('fresh') ? 0 : 10);
-  saveState(state);
+  const state = await refresh(config, ids.filter((id) => !config.providers[id].missing), flag('fresh') ? 0 : 10);
   const decisions = decideAll(config, state);
   const chosen = opt('provider') || pick(decisions);
 
@@ -119,18 +157,21 @@ async function main() {
     child.stdin.end(prompt);
   });
   const entry = { at: new Date().toISOString(), provider: chosen, model: d.model, exit: code, burn: null };
+  let hold = null;
   if ((config.defaults?.measureBurn ?? true) && p.measureBurn !== false) {
-    await refresh(config, state, [chosen], 0);
-    entry.burn = burnPoints(before, state.readings?.[chosen]);
+    const after = await refresh(config, [chosen], 0);
+    entry.burn = burnPoints(before, after.readings?.[chosen]);
     const limit = p.burnAlertPoints ?? config.defaults?.burnAlertPoints ?? DEFAULTS.burnAlertPoints;
     if (entry.burn !== null && entry.burn >= limit) {
       const hours = p.cooldownHours ?? config.defaults?.cooldownHours ?? DEFAULTS.cooldownHours;
-      state.holds = { ...state.holds, [chosen]: Date.now() + hours * 36e5 };
+      hold = Date.now() + hours * 36e5;
       console.error(`[aqg] abnormal burn: this run used ${entry.burn} weekly points. ${chosen} rests for ${hours} h.`);
     }
   }
-  state.runs = [entry, ...(state.runs || [])].slice(0, 200);
-  saveState(state);
+  updateState((latest) => {
+    if (hold) latest.holds = { ...latest.holds, [chosen]: hold };
+    latest.runs = [entry, ...(latest.runs || [])].slice(0, 200);
+  });
   return code;
 }
 

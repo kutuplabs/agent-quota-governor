@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -181,4 +181,30 @@ test('CLI: help and version answer and never start an agent; a wrong argument is
   assert.equal(existsSync(path.join(root, 'started')), false);
   run('run', '--', '--help'); // after -- everything is prompt
   assert.equal(existsSync(path.join(root, 'started')), true);
+});
+
+test('overlapping runs keep each other\'s history and holds', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'aqg overlap '));
+  const state = path.join(root, 'state.json');
+  const saved = () => JSON.parse(readFileSync(state, 'utf8'));
+  // The job waits for the file `go`, so the test decides what happens while it runs.
+  writeFileSync(path.join(root, 'job.cjs'), "const fs=require('fs');fs.writeFileSync('started-'+process.pid,'');const t=setInterval(()=>{if(fs.existsSync('go')){clearInterval(t);process.exit(0)}},20)");
+  writeFileSync(path.join(root, 'governor.json'), JSON.stringify({ providers: { fake: { command: ['node', 'job.cjs'] } } }));
+  // A killed process left its lock behind: it must not block anyone for long.
+  mkdirSync(`${state}.lock`);
+  utimesSync(`${state}.lock`, new Date(Date.now() - 6e4), new Date(Date.now() - 6e4));
+  const jobs = Array.from({ length: 5 }, () => new Promise((resolve) => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../bin/aqg.mjs', import.meta.url)), 'run', '--', 'x'], { cwd: root, env: { ...process.env, AQG_HOME: root }, stdio: 'ignore' });
+    child.on('close', resolve);
+  }));
+  const started = () => readdirSync(root).filter((f) => f.startsWith('started-')).length;
+  for (const until = Date.now() + 30_000; started() < 5 && Date.now() < until;) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(started(), 5);
+  const hold = Date.now() + 36e5;
+  writeFileSync(state, JSON.stringify({ ...saved(), holds: { other: hold } })); // another provider was put to rest meanwhile
+  writeFileSync(path.join(root, 'go'), '');
+  assert.deepEqual(await Promise.all(jobs), [0, 0, 0, 0, 0]);
+  assert.equal(saved().runs.length, 5);
+  assert.equal(saved().holds.other, hold);
+  assert.deepEqual(readdirSync(root).filter((f) => /\.(tmp|lock)$/.test(f)), []);
 });
